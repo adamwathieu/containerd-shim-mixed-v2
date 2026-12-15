@@ -1,0 +1,13 @@
+# Add this runtime handler to /etc/containerd/config.toml on an UNMODIFIED
+# containerd v2.x node (for containerd v1.7, replace
+# 'io.containerd.cri.v1.runtime' with 'io.containerd.grpc.v1.cri').
+
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.mixed-kata]
+  runtime_type = "io.containerd.mixed.v2"
+  privileged_without_host_devices = true
+  pod_annotations = [
+    "mixed.k8s.io/*",
+    "io.katacontainers.*",
+  ]
+  [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.mixed-kata.options]
+    ConfigPath = "/opt/kata/share/defaults/kata-containers/runtime-rs/configuration-clh-runtime-rs.toml"
