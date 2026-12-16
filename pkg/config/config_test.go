@@ -1,6 +1,10 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestParsePodPolicy(t *testing.T) {
 	tests := []struct {
@@ -125,3 +129,44 @@ func TestShouldSandboxContainer(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveBinary(t *testing.T) {
+	tmp := t.TempDir()
+	execPath := filepath.Join(tmp, "containerd-shim-kata-v2")
+	nonExecPath := filepath.Join(tmp, "not-exec")
+	if err := os.WriteFile(execPath, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nonExecPath, []byte("data"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Env override takes precedence.
+	t.Setenv("TEST_SHIM_BIN", "/custom/path/shim")
+	if got := resolveBinary("TEST_SHIM_BIN", "does-not-exist-xyz", nil); got != "/custom/path/shim" {
+		t.Fatalf("env override = %q, want /custom/path/shim", got)
+	}
+
+	// 2. firstExecutable skips missing/non-executable files and picks first executable candidate.
+	got := firstExecutable([]string{
+		filepath.Join(tmp, "missing"),
+		nonExecPath,
+		tmp, // directory should be skipped
+		execPath,
+	}, "fallback-bin")
+	if got != execPath {
+		t.Fatalf("firstExecutable() = %q, want %q", got, execPath)
+	}
+
+	// 3. Falls back to defaultName when no candidate is executable.
+	if got := firstExecutable([]string{filepath.Join(tmp, "missing"), nonExecPath}, "fallback-bin"); got != "fallback-bin" {
+		t.Fatalf("firstExecutable() fallback = %q, want fallback-bin", got)
+	}
+
+	// 4. resolveBinary finds extraCandidate when binary is not in PATH.
+	t.Setenv("TEST_SHIM_BIN", "")
+	if got := resolveBinary("TEST_SHIM_BIN", "nonexistent-shim-binary-12345", []string{execPath}); got != execPath {
+		t.Fatalf("resolveBinary() extraCandidate = %q, want %q", got, execPath)
+	}
+}
+

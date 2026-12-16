@@ -37,7 +37,7 @@ make build
 sudo make install   # installs /usr/local/bin/containerd-shim-mixed-v2
 ```
 
-## Configure Unmodified `containerd` & Kubernetes
+## Configure Unmodified containerd & Kubernetes
 
 1. Add the runtime handler from [`deploy/containerd-config.toml`](deploy/containerd-config.toml) to `/etc/containerd/config.toml` and restart `containerd`.
 2. Apply [`deploy/runtimeclass.yaml`](deploy/runtimeclass.yaml) and [`deploy/mixed-pod.yaml`](deploy/mixed-pod.yaml):

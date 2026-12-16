@@ -1,76 +1,24 @@
 apiVersion: v1
 kind: Pod
 metadata:
-  name: ci-job-mixed-pod
+  name: simple-mixed-pod
   annotations:
-    # Comma-separated list of container names to isolate in per-container Kata microVMs.
-    # All other containers (and the PodSandbox pause container) run in runc.
-    mixed.k8s.io/sandbox-containers: "untrusted-builder"
+    mixed.k8s.io/sandbox-containers: "sandboxed"
 spec:
   runtimeClassName: mixed-kata
-  # Default-deny SA token automounting across the Pod; explicitly project it
-  # ONLY into trusted-helper below. (The shim also strips any SA mount from
-  # sandboxed containers as defense-in-depth.)
-  automountServiceAccountToken: false
-  restartPolicy: Never
-  volumes:
-    - name: workspace
-      emptyDir: {}
-    - name: trusted-sa-token
-      projected:
-        sources:
-          - serviceAccountToken:
-              path: token
-              expirationSeconds: 3600
   containers:
-    # Unsandboxed container (runc): owns Pod IP (eth0), localhost:8080 cred helper,
-    # and the projected ServiceAccount token.
-    - name: trusted-helper
-      image: docker.io/library/alpine:3.21
-      command:
-        - /bin/sh
-        - -c
-        - |
-          echo "[trusted-helper] kernel=$(uname -r) hostname=$(hostname)"
-          echo "[trusted-helper] interfaces=$(ip -o addr show | awk '{print $2 "=" $4}' | tr '\n' ' ')"
-          mkdir -p /workspace/src /workspace/out
-          echo "app-source-v1.2.3" > /workspace/src/input.txt
-          (while true; do
-            printf 'HTTP/1.1 200 OK\r\nContent-Length: 48\r\n\r\nSUPER_SECRET_DEPLOY_TOKEN=ghp_prod_9f8e7d6c5b4a\n' \
-              | nc -l -p 8080 -s 127.0.0.1 >/dev/null 2>&1
-          done) &
-          for i in $(seq 1 30); do
-            if [ -f /workspace/out/artifact.txt ]; then
-              echo "[trusted-helper] RECEIVED artifact: $(cat /workspace/out/artifact.txt)"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "[trusted-helper] TIMEOUT waiting for artifact"
-          exit 1
+    - name: regular
+      image: alpine:3.21
+      command: ["sleep", "3600"]
       volumeMounts:
-        - name: workspace
+        - name: shared
           mountPath: /workspace
-        - name: trusted-sa-token
-          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
-          readOnly: true
-
-    # Sandboxed container (Kata Cloud Hypervisor microVM): separate guest kernel,
-    # isolated loopback-only netns (0 Pod IPs, no eth0, cannot reach 127.0.0.1:8080),
-    # shares /workspace via virtio-fs, no SA token.
-    - name: untrusted-builder
-      image: docker.io/library/alpine:3.21
-      command:
-        - /bin/sh
-        - -c
-        - |
-          echo "[untrusted-builder] kernel=$(uname -r) hostname=$(hostname)"
-          echo "[untrusted-builder] interfaces=$(ip -o addr show | awk '{print $2 "=" $4}' | tr '\n' ' ')"
-          for i in $(seq 1 15); do [ -f /workspace/src/input.txt ] && break; sleep 1; done
-          echo "artifact($(cat /workspace/src/input.txt))-built-on-kernel($(uname -r))" > /workspace/out/artifact.txt
-          echo "[untrusted-builder] attack 1 (127.0.0.1:8080):" $(wget -T 2 -qO- http://127.0.0.1:8080/secret 2>&1 || echo "BLOCKED")
-          echo "[untrusted-builder] attack 2 (egress 1.1.1.1:80):" $(nc -z -w 2 1.1.1.1 80 2>/dev/null && echo "EXFILTRATED" || echo "BLOCKED")
-          echo "[untrusted-builder] attack 3 (SA token):" $([ -f /var/run/secrets/kubernetes.io/serviceaccount/token ] && echo "STOLEN" || echo "BLOCKED")
+    - name: sandboxed
+      image: alpine:3.21
+      command: ["sleep", "3600"]
       volumeMounts:
-        - name: workspace
+        - name: shared
           mountPath: /workspace
+  volumes:
+    - name: shared
+      emptyDir: {}

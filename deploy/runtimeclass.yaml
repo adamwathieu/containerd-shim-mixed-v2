@@ -10,3 +10,7 @@ overhead:
   podFixed:
     cpu: "250m"
     memory: "256Mi"
+# If the mixed-kata runtime shim is installed only on a subset of nodes, label the node and uncomment the following lines
+# scheduling:
+#   nodeSelector:
+#     runtime.k8s.io/mixed-kata: "true"

@@ -2,6 +2,8 @@ package config
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -102,16 +104,51 @@ func ResolveKataConfigPath(explicit string) string {
 
 // ResolveRuncShimBinary returns the runc shim binary path/name.
 func ResolveRuncShimBinary() string {
-	if s := strings.TrimSpace(os.Getenv("MIXED_SHIM_RUNC_BINARY")); s != "" {
-		return s
-	}
-	return DefaultRuncShimBinary
+	return resolveBinary("MIXED_SHIM_RUNC_BINARY", DefaultRuncShimBinary, nil)
 }
 
 // ResolveKataShimBinary returns the Kata shim binary path/name.
 func ResolveKataShimBinary() string {
-	if s := strings.TrimSpace(os.Getenv("MIXED_SHIM_KATA_BINARY")); s != "" {
-		return s
+	return resolveBinary("MIXED_SHIM_KATA_BINARY", DefaultKataShimBinary, []string{
+		"/opt/kata/runtime-rs/bin/" + DefaultKataShimBinary,
+	})
+}
+
+// ResolveContainerdBinary returns the containerd binary path for -publish-binary.
+func ResolveContainerdBinary() string {
+	return resolveBinary("", "containerd", nil)
+}
+
+func resolveBinary(envVar, defaultName string, extraCandidates []string) string {
+	if envVar != "" {
+		if s := strings.TrimSpace(os.Getenv(envVar)); s != "" {
+			return s
+		}
 	}
-	return DefaultKataShimBinary
+	if p, err := exec.LookPath(defaultName); err == nil {
+		return p
+	}
+	var candidates []string
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), defaultName))
+	}
+	candidates = append(candidates,
+		filepath.Join("/home/kubernetes/bin", defaultName),
+		filepath.Join("/usr/local/bin", defaultName),
+	)
+	candidates = append(candidates, extraCandidates...)
+	candidates = append(candidates, filepath.Join("/usr/bin", defaultName))
+	return firstExecutable(candidates, defaultName)
+}
+
+func firstExecutable(candidates []string, fallback string) string {
+	for _, c := range candidates {
+		if c == "" {
+			continue
+		}
+		if fi, err := os.Stat(c); err == nil && !fi.IsDir() && fi.Mode()&0111 != 0 {
+			return c
+		}
+	}
+	return fallback
 }

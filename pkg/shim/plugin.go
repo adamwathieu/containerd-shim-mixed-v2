@@ -5,6 +5,7 @@ package shim
 import (
 	"flag"
 
+	"github.com/awathieu/containerd-shim-mixed-v2/pkg/config"
 	"github.com/containerd/containerd/v2/pkg/shutdown"
 	"github.com/containerd/containerd/v2/plugins"
 	"github.com/containerd/plugin"
@@ -27,9 +28,12 @@ func init() {
 			if f := flag.Lookup("address"); f != nil {
 				addr = f.Value.String()
 			}
-			pubBin := "/usr/local/bin/containerd"
-			if f := flag.Lookup("publish-binary"); f != nil && f.Value.String() != "" {
+			pubBin := ""
+			if f := flag.Lookup("publish-binary"); f != nil {
 				pubBin = f.Value.String()
+			}
+			if pubBin == "" {
+				pubBin = config.ResolveContainerdBinary()
 			}
 			return NewService(ic.Context, addr, pubBin, sd.(shutdown.Service))
 		},
