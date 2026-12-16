@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/containerd/containerd/api/types"
 	task "github.com/containerd/containerd/api/runtime/task/v3"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
+	runcoptions "github.com/containerd/containerd/api/types/runc/options"
 	runtimeoptions "github.com/containerd/containerd/api/types/runtimeoptions/v1"
 	"github.com/containerd/containerd/v2/pkg/shutdown"
 	"github.com/containerd/errdefs"
@@ -181,8 +183,8 @@ func (s *Service) Create(ctx context.Context, req *task.CreateTaskRequest) (*tas
 			return nil, err
 		}
 		// Strip runtimeoptions/v1.Options (Kata ConfigPath) before forwarding to runc shim,
-		// since runc expects containerd.runc.v1.Options or nil.
-		runcReq := cloneCreateReqWithoutOptions(req)
+		// and enable SystemdCgroup when the OCI spec uses a systemd cgroupsPath.
+		runcReq := cloneCreateReqForRunc(req, ociSpec)
 		resp, err := runcClient.Create(ctx, runcReq)
 		if err != nil {
 			return nil, err
@@ -208,7 +210,7 @@ func (s *Service) Create(ctx context.Context, req *task.CreateTaskRequest) (*tas
 		if err != nil {
 			return nil, err
 		}
-		runcReq := cloneCreateReqWithoutOptions(req)
+		runcReq := cloneCreateReqForRunc(req, ociSpec)
 		resp, err := runcClient.Create(ctx, runcReq)
 		if err != nil {
 			return nil, err
@@ -550,7 +552,13 @@ func (s *Service) Connect(ctx context.Context, req *task.ConnectRequest) (*task.
 	return c.Connect(ctx, req)
 }
 
-func cloneCreateReqWithoutOptions(req *task.CreateTaskRequest) *task.CreateTaskRequest {
+func cloneCreateReqForRunc(req *task.CreateTaskRequest, ociSpec *specs.Spec) *task.CreateTaskRequest {
+	var opts *anypb.Any
+	if ociSpec != nil && ociSpec.Linux != nil && strings.Contains(ociSpec.Linux.CgroupsPath, ":") {
+		opts, _ = typeurl.MarshalAnyToProto(&runcoptions.Options{
+			SystemdCgroup: true,
+		})
+	}
 	return &task.CreateTaskRequest{
 		ID:               req.ID,
 		Bundle:           req.Bundle,
@@ -561,5 +569,6 @@ func cloneCreateReqWithoutOptions(req *task.CreateTaskRequest) *task.CreateTaskR
 		Stderr:           req.Stderr,
 		Checkpoint:       req.Checkpoint,
 		ParentCheckpoint: req.ParentCheckpoint,
+		Options:          opts,
 	}
 }
