@@ -26,6 +26,7 @@ import (
 	"github.com/containerd/ttrpc"
 	"github.com/containerd/typeurl/v2"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -37,6 +38,7 @@ type sandboxedContainer struct {
 	csbID       string
 	netNSPath   string
 	workDir     string
+	logFifo     *os.File
 	client      *child.Client
 }
 
@@ -233,6 +235,7 @@ func (s *Service) Create(ctx context.Context, req *task.CreateTaskRequest) (*tas
 
 	cleanupOnErr := true
 	var nsPath string
+	var logFifo *os.File
 	var kataClient *child.Client
 	defer func() {
 		if !cleanupOnErr {
@@ -243,6 +246,9 @@ func (s *Service) Create(ctx context.Context, req *task.CreateTaskRequest) (*tas
 			defer cancel()
 			_, _ = kataClient.Shutdown(dctx, &task.ShutdownRequest{ID: csbID})
 			_ = kataClient.Close()
+		}
+		if logFifo != nil {
+			_ = logFifo.Close()
 		}
 		if nsPath != "" {
 			_ = netns.Remove(nsPath)
@@ -259,6 +265,16 @@ func (s *Service) Create(ctx context.Context, req *task.CreateTaskRequest) (*tas
 	// 2. Write container-scoped Kata sandbox bundle (pause rootfs + isolated netns + Pod hostname).
 	if err := os.MkdirAll(filepath.Join(sandboxBundle, "rootfs"), 0755); err != nil {
 		return nil, fmt.Errorf("mkdir sandbox rootfs: %w", err)
+	}
+	// Go containerd v1.7 shims (including GKE COS's containerd-shim-kata-v2) require
+	// a "log" FIFO inside the bundle directory; open O_RDWR so writes never block.
+	logFifoPath := filepath.Join(sandboxBundle, "log")
+	if err := unix.Mkfifo(logFifoPath, 0600); err != nil && !os.IsExist(err) {
+		return nil, fmt.Errorf("mkfifo %s: %w", logFifoPath, err)
+	}
+	logFifo, err = os.OpenFile(logFifoPath, os.O_RDWR|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, fmt.Errorf("open log fifo %s: %w", logFifoPath, err)
 	}
 	csbSpec := spec.BuildContainerSandboxSpec(csbID, podHostname, nsPath, podAnnotations, podSpec)
 	if err := spec.WriteSpec(sandboxBundle, csbSpec); err != nil {
@@ -335,6 +351,7 @@ func (s *Service) Create(ctx context.Context, req *task.CreateTaskRequest) (*tas
 		csbID:       csbID,
 		netNSPath:   nsPath,
 		workDir:     workDir,
+		logFifo:     logFifo,
 		client:      kataClient,
 	}
 	s.mu.Unlock()
@@ -360,6 +377,9 @@ func (s *Service) teardownKataBox(ctx context.Context, box *sandboxedContainer) 
 		_, _ = box.client.Delete(dctx, &task.DeleteRequest{ID: box.csbID})
 		_, _ = box.client.Shutdown(dctx, &task.ShutdownRequest{ID: box.csbID})
 		_ = box.client.Close()
+	}
+	if box.logFifo != nil {
+		_ = box.logFifo.Close()
 	}
 	if err := netns.Remove(box.netNSPath); err != nil {
 		log.G(ctx).WithError(err).Warnf("mixed-shim: remove netns %s", box.netNSPath)
