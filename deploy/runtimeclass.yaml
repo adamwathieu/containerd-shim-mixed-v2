@@ -14,3 +14,10 @@ overhead:
 # scheduling:
 #   nodeSelector:
 #     runtime.k8s.io/mixed-kata: "true"
+
+# If the POC is running on a GKE microVM node pool, uncomment the following lines to allow pods to be scheduled on those nodes
+#   tolerations:
+#   - effect: NoSchedule
+#     key: sandbox.gke.io/runtime
+#     operator: Equal
+#     value: microvm
