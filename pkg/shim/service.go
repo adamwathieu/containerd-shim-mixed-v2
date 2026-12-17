@@ -36,12 +36,14 @@ import (
 const stateRootDir = "/run/mixed-shim"
 
 type sandboxedContainer struct {
-	containerID string
-	csbID       string
-	netNSPath   string
-	workDir     string
-	logFifo     *os.File
-	client      *child.Client
+	containerID  string
+	csbID        string
+	netNSPath    string
+	podNetNSPath string
+	proxyPodIf   string
+	workDir      string
+	logFifo      *os.File
+	client       *child.Client
 }
 
 // Service implements containerd.task.v3.Task by multiplexing containers within a
@@ -60,6 +62,7 @@ type Service struct {
 
 	podID          string
 	podHostname    string
+	podNetNSPath   string
 	podAnnotations map[string]string
 	podSpec        *specs.Spec
 	podRootfs      []*types.Mount
@@ -189,7 +192,12 @@ func (s *Service) Create(ctx context.Context, req *task.CreateTaskRequest) (*tas
 		if err != nil {
 			return nil, err
 		}
+		podNetNS := extractNetNSPath(ociSpec)
+		if podNetNS == "" && resp.Pid > 0 {
+			podNetNS = fmt.Sprintf("/proc/%d/ns/net", resp.Pid)
+		}
 		s.mu.Lock()
+		s.podNetNSPath = podNetNS
 		s.routes[req.ID] = runcClient
 		s.mu.Unlock()
 		return resp, nil
@@ -198,6 +206,7 @@ func (s *Service) Create(ctx context.Context, req *task.CreateTaskRequest) (*tas
 	s.mu.RLock()
 	policy := s.podPolicy
 	podHostname := s.podHostname
+	podNetNSPath := s.podNetNSPath
 	podAnnotations := s.podAnnotations
 	podSpec := s.podSpec
 	podRootfs := s.podRootfs
@@ -237,6 +246,7 @@ func (s *Service) Create(ctx context.Context, req *task.CreateTaskRequest) (*tas
 
 	cleanupOnErr := true
 	var nsPath string
+	var proxyPodIf string
 	var logFifo *os.File
 	var kataClient *child.Client
 	defer func() {
@@ -252,6 +262,9 @@ func (s *Service) Create(ctx context.Context, req *task.CreateTaskRequest) (*tas
 		if logFifo != nil {
 			_ = logFifo.Close()
 		}
+		if proxyPodIf != "" {
+			_ = netns.DetachProxyVeth(podNetNSPath, proxyPodIf)
+		}
 		if nsPath != "" {
 			_ = netns.Remove(nsPath)
 		}
@@ -262,6 +275,19 @@ func (s *Service) Create(ctx context.Context, req *task.CreateTaskRequest) (*tas
 	nsPath, err = netns.CreateIsolatedLoopback("mixed-" + shortID)
 	if err != nil {
 		return nil, fmt.Errorf("create isolated netns: %w", err)
+	}
+
+	// 1b. Optionally wire a point-to-point /30 veth between the parent Pod's
+	// netns (169.254.200.1/30) and this isolated netns (eth0 = 169.254.200.2/30,
+	// no default route) so the Kata microVM can reach an unsandboxed proxy
+	// sidecar in the same Pod while remaining air-gapped from the cluster.
+	if policy.ProxyVeth {
+		proxyPodIf = netns.PodIfName(shortID)
+		if err := netns.AttachProxyVeth(podNetNSPath, nsPath, proxyPodIf); err != nil {
+			return nil, fmt.Errorf("attach proxy veth (%s <-> %s): %w", podNetNSPath, nsPath, err)
+		}
+		log.G(ctx).Infof("mixed-shim: wired /30 proxy veth %s (%s/30) <-> %s (%s/30) for container %s",
+			proxyPodIf, netns.DefaultProxyPodIP, netns.DefaultSandboxIfName, netns.DefaultProxySandboxIP, req.ID)
 	}
 
 	// 2. Write container-scoped Kata sandbox bundle (pause rootfs + isolated netns + Pod hostname).
@@ -349,12 +375,14 @@ func (s *Service) Create(ctx context.Context, req *task.CreateTaskRequest) (*tas
 	s.mu.Lock()
 	s.routes[req.ID] = kataClient
 	s.kataBoxes[req.ID] = &sandboxedContainer{
-		containerID: req.ID,
-		csbID:       csbID,
-		netNSPath:   nsPath,
-		workDir:     workDir,
-		logFifo:     logFifo,
-		client:      kataClient,
+		containerID:  req.ID,
+		csbID:        csbID,
+		netNSPath:    nsPath,
+		podNetNSPath: podNetNSPath,
+		proxyPodIf:   proxyPodIf,
+		workDir:      workDir,
+		logFifo:      logFifo,
+		client:       kataClient,
 	}
 	s.mu.Unlock()
 
@@ -383,10 +411,27 @@ func (s *Service) teardownKataBox(ctx context.Context, box *sandboxedContainer) 
 	if box.logFifo != nil {
 		_ = box.logFifo.Close()
 	}
+	if box.proxyPodIf != "" {
+		if err := netns.DetachProxyVeth(box.podNetNSPath, box.proxyPodIf); err != nil {
+			log.G(ctx).WithError(err).Warnf("mixed-shim: detach proxy veth %s", box.proxyPodIf)
+		}
+	}
 	if err := netns.Remove(box.netNSPath); err != nil {
 		log.G(ctx).WithError(err).Warnf("mixed-shim: remove netns %s", box.netNSPath)
 	}
 	_ = os.RemoveAll(box.workDir)
+}
+
+func extractNetNSPath(s *specs.Spec) string {
+	if s == nil || s.Linux == nil {
+		return ""
+	}
+	for _, ns := range s.Linux.Namespaces {
+		if ns.Type == specs.NetworkNamespace && ns.Path != "" {
+			return ns.Path
+		}
+	}
+	return ""
 }
 
 func (s *Service) Delete(ctx context.Context, req *task.DeleteRequest) (*task.DeleteResponse, error) {

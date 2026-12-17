@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: mixed-proxy-test
+  namespace: default
+  annotations:
+    mixed.k8s.io/sandbox-containers: "sandbox"
+    mixed.k8s.io/proxy-veth: "true"
+spec:
+  runtimeClassName: mixed-kata
+  automountServiceAccountToken: false
+  containers:
+    - name: proxy
+      image: alpine/socat:1.8.0.1
+      args:
+        - "TCP-LISTEN:9728,bind=169.254.200.1,fork,reuseaddr"
+        - "TCP:grain-sandbox.grain.svc.cluster.local:9728"
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+    - name: sandbox
+      image: alpine:3.21
+      command: ["sleep", "3600"]

@@ -18,6 +18,13 @@ const (
 	// (defaults to true unless explicitly set to "false").
 	AnnotationStripSAToken = "mixed.k8s.io/strip-sa-token"
 
+	// AnnotationProxyVeth, when set to "true", wires a point-to-point /30 veth
+	// pair (169.254.200.1/30 in the Pod netns <-> 169.254.200.2/30 on eth0 in
+	// the sandboxed container's isolated netns, with no default route) so the
+	// sandboxed microVM can reach an unsandboxed proxy sidecar in the same Pod
+	// without gaining any route to the cluster, metadata server, or internet.
+	AnnotationProxyVeth = "mixed.k8s.io/proxy-veth"
+
 	// AnnotationContainerRuntimeHandler is an optional per-container OCI annotation
 	// mirroring the proposed CRI CreateContainerRequest.runtime_handler field.
 	// Any non-empty value other than "runc" routes the container to Kata.
@@ -39,6 +46,7 @@ const (
 type PodPolicy struct {
 	SandboxContainers map[string]struct{}
 	StripSAToken      bool
+	ProxyVeth         bool
 	KataConfigPath    string
 }
 
@@ -62,6 +70,9 @@ func ParsePodPolicy(annotations map[string]string, kataConfigPath string) PodPol
 	}
 	if strings.EqualFold(strings.TrimSpace(annotations[AnnotationStripSAToken]), "false") {
 		policy.StripSAToken = false
+	}
+	if strings.EqualFold(strings.TrimSpace(annotations[AnnotationProxyVeth]), "true") {
+		policy.ProxyVeth = true
 	}
 	return policy
 }

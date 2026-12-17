@@ -13,6 +13,7 @@ func TestParsePodPolicy(t *testing.T) {
 		explicitConfig string
 		wantContainers []string
 		wantStripSA    bool
+		wantProxyVeth  bool
 		wantKataConfig string
 	}{
 		{
@@ -43,6 +44,17 @@ func TestParsePodPolicy(t *testing.T) {
 			wantStripSA:    false,
 			wantKataConfig: DefaultKataConfigPath,
 		},
+		{
+			name: "enable point-to-point proxy veth",
+			annotations: map[string]string{
+				AnnotationSandboxContainers: "sandbox",
+				AnnotationProxyVeth:         "true",
+			},
+			wantContainers: []string{"sandbox"},
+			wantStripSA:    true,
+			wantProxyVeth:  true,
+			wantKataConfig: DefaultKataConfigPath,
+		},
 	}
 
 	for _, tc := range tests {
@@ -50,6 +62,9 @@ func TestParsePodPolicy(t *testing.T) {
 			p := ParsePodPolicy(tc.annotations, tc.explicitConfig)
 			if p.StripSAToken != tc.wantStripSA {
 				t.Fatalf("StripSAToken = %v, want %v", p.StripSAToken, tc.wantStripSA)
+			}
+			if p.ProxyVeth != tc.wantProxyVeth {
+				t.Fatalf("ProxyVeth = %v, want %v", p.ProxyVeth, tc.wantProxyVeth)
 			}
 			if p.KataConfigPath != tc.wantKataConfig {
 				t.Fatalf("KataConfigPath = %q, want %q", p.KataConfigPath, tc.wantKataConfig)
