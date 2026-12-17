@@ -4,6 +4,7 @@ metadata:
   name: simple-mixed-pod
   annotations:
     mixed.k8s.io/sandbox-containers: "sandboxed"
+    mixed.k8s.io/strip-sa-token: "false"
 spec:
   runtimeClassName: mixed-kata
   containers:
